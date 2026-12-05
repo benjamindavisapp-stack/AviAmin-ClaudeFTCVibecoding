@@ -39,6 +39,7 @@
 
 package org.firstinspires.ftc.teamcode;
 
+import com.qualcomm.hardware.lynx.LynxModule;
 import com.qualcomm.hardware.rev.RevHubOrientationOnRobot;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
@@ -84,11 +85,13 @@ public class BioBuzzTeleOp extends LinearOpMode {
     /* ========================================================================
      *  2. DIRECTION FLAGS  --  flip ONE boolean if something spins backwards
      * ====================================================================== */
-    private static final boolean INTAKE_MOTOR_REVERSED      = false; // CCW = FORWARD
-    private static final boolean LEFT_INTAKE_SERVO_REVERSED = true;  // left runs CW, right CCW
-    private static final boolean FLYWHEEL_REVERSED          = false; // CW = FORWARD
-    private static final boolean TURRET_REVERSED            = false; // stick left = CCW
-    private static final boolean LEFT_LAUNCH_SERVO_REVERSED = true;  // left runs CW, right CCW
+    private static final boolean INTAKE_MOTOR_REVERSED       = false; // CCW = FORWARD
+    private static final boolean LEFT_INTAKE_SERVO_REVERSED  = true;  // left runs CW, right CCW
+    private static final boolean RIGHT_INTAKE_SERVO_REVERSED = false;
+    private static final boolean FLYWHEEL_REVERSED           = false; // CW = FORWARD
+    private static final boolean TURRET_REVERSED             = false; // stick left = CCW
+    private static final boolean LEFT_LAUNCH_SERVO_REVERSED  = true;  // left runs CW, right CCW
+    private static final boolean RIGHT_LAUNCH_SERVO_REVERSED = false;
 
     // Mecanum: the left side normally runs reversed. Test with the robot on
     // blocks: push the drive stick straight up and every wheel must roll forward.
@@ -106,10 +109,13 @@ public class BioBuzzTeleOp extends LinearOpMode {
     /* ========================================================================
      *  4. FLYWHEEL  (R2)
      *     TICKS_PER_REV depends on the gearbox (see table below).
-     *     goBILDA CPR = 28 x gear ratio:
-     *        5.2:1  ->  145.6      13.7:1 ->  383.6
-     *       19.2:1  ->  537.7      26.9:1 ->  753.2
-     *       50.9:1  -> 1425.2      99.5:1 -> 2786.0
+     *     goBILDA CPR = 28 x gear ratio  (free speed in brackets):
+     *        1:1    ->   28.0  (6000)    3.7:1  ->  103.8  (1620)
+     *        5.2:1  ->  145.6  (1150)   13.7:1  ->  383.6   (435)
+     *       19.2:1  ->  537.7   (312)   26.9:1  ->  753.2   (223)
+     *       50.9:1  -> 1425.2   (117)   99.5:1  -> 2786.0    (60)
+     *     Keep FLYWHEEL_MAX_RPM below the motor's free speed (a 1:1 tests at
+     *     about 5400), or the target can't be reached and READY never shows.
      * ====================================================================== */
     private static final double TICKS_PER_REV       = 537.7;  // 19.2:1 goBILDA
     private static final double FLYWHEEL_MIN_RPM    = 1000.0;
@@ -190,6 +196,7 @@ public class BioBuzzTeleOp extends LinearOpMode {
     private String  imuStatus   = "not found";
     private boolean lastOptions = false;
     private double  headingRad  = 0.0;
+    private int     imuBadReads = 0;     // yaw reads that came back NaN / infinite
     private double  flPower = 0.0, frPower = 0.0, blPower = 0.0, brPower = 0.0;
 
     private final List<String> missing = new ArrayList<>();
@@ -204,6 +211,7 @@ public class BioBuzzTeleOp extends LinearOpMode {
     private int    lastSpeedDir      = 0;
     private double nextSpeedAdjust   = 0.0;
     private boolean flywheelVelocityFailed = false;
+    private boolean flywheelRunning        = false;  // R2 was held last loop
 
     private int    turretHoldTarget = 0;
     private double turretPower      = 0.0;
@@ -293,6 +301,12 @@ public class BioBuzzTeleOp extends LinearOpMode {
      *  INIT
      * ====================================================================== */
     private void initHardware() {
+        // ---- bulk reads: each hub answers all its encoder reads in one message
+        //      per loop instead of one message per read ----
+        for (LynxModule hub : hardwareMap.getAll(LynxModule.class)) {
+            hub.setBulkCachingMode(LynxModule.BulkCachingMode.AUTO);
+        }
+
         intakeMotor = safeGet(DcMotor.class, NAME_INTAKE_MOTOR);
 
         // Continuous-rotation servos: prefer the CR-servo type, but fall back to a
@@ -354,7 +368,7 @@ public class BioBuzzTeleOp extends LinearOpMode {
         }
 
         // ---- continuous-rotation intake servos ----
-        setContinuousReversed(intakeRightCR, intakeRightServo, false);
+        setContinuousReversed(intakeRightCR, intakeRightServo, RIGHT_INTAKE_SERVO_REVERSED);
         setContinuousReversed(intakeLeftCR,  intakeLeftServo,  LEFT_INTAKE_SERVO_REVERSED);
         setContinuousPower(intakeRightCR, intakeRightServo, 0.0);
         setContinuousPower(intakeLeftCR,  intakeLeftServo,  0.0);
@@ -392,7 +406,9 @@ public class BioBuzzTeleOp extends LinearOpMode {
 
         // ---- launch servos ----
         if (launchRight != null) {
-            launchRight.setDirection(Servo.Direction.FORWARD);
+            launchRight.setDirection(RIGHT_LAUNCH_SERVO_REVERSED
+                    ? Servo.Direction.REVERSE
+                    : Servo.Direction.FORWARD);
             launchRight.setPosition(LAUNCH_STOW_POS);
         }
         if (launchLeft != null) {
@@ -422,7 +438,14 @@ public class BioBuzzTeleOp extends LinearOpMode {
         // ---- rotate the stick vector from field frame into robot frame ----
         // (no IMU -> skip this and drive robot-centric instead of not at all)
         if (imuReady) {
-            headingRad = imu.getRobotYawPitchRollAngles().getYaw(AngleUnit.RADIANS);
+            // A bad read would turn every wheel power into NaN; keep the last
+            // good heading for this loop instead.
+            double yaw = imu.getRobotYawPitchRollAngles().getYaw(AngleUnit.RADIANS);
+            if (Double.isNaN(yaw) || Double.isInfinite(yaw)) {
+                imuBadReads++;
+            } else {
+                headingRad = yaw;
+            }
             double cos = Math.cos(-headingRad);
             double sin = Math.sin(-headingRad);
             double robotX = x * cos - y * sin;
@@ -503,10 +526,14 @@ public class BioBuzzTeleOp extends LinearOpMode {
         // ---- run while R2 held ----
         boolean held = gamepad1.right_trigger > TRIGGER_THRESHOLD;
         if (!held) {
-            flywheel.setPower(0.0);
-            flywheelCommandedTps = 0.0;
+            if (flywheelRunning) {
+                stopFlywheel();                   // on release: always sent
+            } else {
+                flywheel.setPower(0.0);           // while idle: SDK re-sends every 0.5 s
+            }
             return;
         }
+        flywheelRunning = true;
 
         if (!flywheelVelocityFailed) {
             try {
@@ -514,13 +541,35 @@ public class BioBuzzTeleOp extends LinearOpMode {
                 flywheelCommandedTps = ticksPerSecond;
                 flywheel.setVelocity(ticksPerSecond);
             } catch (Exception e) {
-                // fall back to raw power if closed-loop is unavailable
+                // Closed loop unavailable: fall back to raw power. In
+                // RUN_USING_ENCODER the SDK turns setPower(1.0) into a speed
+                // target of only ~85% of the configured motor type's rated
+                // speed, so switch the encoder loop off first for real 100%.
                 flywheelVelocityFailed = true;
+                flywheelCommandedTps = 0.0;
+                flywheel.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
                 flywheel.setPower(1.0);
             }
         } else {
             flywheel.setPower(1.0);
         }
+    }
+
+    /**
+     * Stops the flywheel. In closed loop the stop is sent as a velocity target:
+     * the SDK skips a setPower(0) that matches the last power it sent less than
+     * 0.5 s ago, and setVelocity() doesn't update that record, so a quick tap
+     * of R2 could otherwise leave the wheel running for up to half a second.
+     */
+    private void stopFlywheel() {
+        if (flywheel == null) return;
+        if (flywheelVelocityFailed) {
+            flywheel.setPower(0.0);
+        } else {
+            flywheel.setVelocity(0.0);
+        }
+        flywheelCommandedTps = 0.0;
+        flywheelRunning = false;
     }
 
     /* ========================================================================
@@ -582,6 +631,7 @@ public class BioBuzzTeleOp extends LinearOpMode {
         flywheelTargetRpm = FLYWHEEL_MIN_RPM;
         lastSquare = gamepad1.x;
         lastCross  = gamepad1.a;
+        lastOptions = (DRIVE_ON_GAMEPAD1 ? gamepad1 : gamepad2).options;
         stopEverything();
     }
 
@@ -592,7 +642,7 @@ public class BioBuzzTeleOp extends LinearOpMode {
         setContinuousPower(intakeRightCR, intakeRightServo, 0.0);
         setContinuousPower(intakeLeftCR,  intakeLeftServo,  0.0);
 
-        if (flywheel != null) flywheel.setPower(0.0);
+        stopFlywheel();
         if (turret   != null) turret.setPower(0.0);
         if (transfer != null) transfer.setPower(0.0);
 
@@ -656,7 +706,8 @@ public class BioBuzzTeleOp extends LinearOpMode {
         Gamepad driver = DRIVE_ON_GAMEPAD1 ? gamepad1 : gamepad2;
         telemetry.addLine("-- DRIVE [" + (DRIVE_ON_GAMEPAD1 ? "gamepad1" : "gamepad2") + "] --");
         telemetry.addData("Mode", imuReady ? "FIELD-centric" : "ROBOT-centric");
-        telemetry.addData("IMU", imuStatus);
+        telemetry.addData("IMU", imuStatus
+                + (imuBadReads > 0 ? "   (" + imuBadReads + " bad reads)" : ""));
         telemetry.addData("Heading", imuReady
                 ? fmt(Math.toDegrees(headingRad)) + " deg   (Options = reset)" : "n/a");
         telemetry.addData("Sticks", "LX " + fmt(driver.left_stick_x)
@@ -670,7 +721,8 @@ public class BioBuzzTeleOp extends LinearOpMode {
         telemetry.addData("State", intakeOn ? "ON" : "OFF");
         telemetry.addData("Motor", fmt(intakeOn ? INTAKE_MOTOR_POWER : 0.0));
         telemetry.addData("Right servo", fmt(intakeOn ? INTAKE_SERVO_POWER : 0.0)
-                + "   " + crType(intakeRightCR, intakeRightServo));
+                + "   " + crType(intakeRightCR, intakeRightServo)
+                + (RIGHT_INTAKE_SERVO_REVERSED ? " reversed" : ""));
         telemetry.addData("Left servo", fmt(intakeOn ? INTAKE_SERVO_POWER : 0.0)
                 + "   " + crType(intakeLeftCR, intakeLeftServo)
                 + (LEFT_INTAKE_SERVO_REVERSED ? " reversed" : ""));
@@ -725,7 +777,8 @@ public class BioBuzzTeleOp extends LinearOpMode {
         // ---------------------------- launch ----------------------------
         telemetry.addLine("-- LAUNCH [Cross] --");
         telemetry.addData("State", launchOn ? "FIRE" : "STOW");
-        telemetry.addData("Right servo", fmt(launchOn ? LAUNCH_FIRE_POS : LAUNCH_STOW_POS));
+        telemetry.addData("Right servo", fmt(launchOn ? LAUNCH_FIRE_POS : LAUNCH_STOW_POS)
+                + (RIGHT_LAUNCH_SERVO_REVERSED ? "   reversed" : ""));
         telemetry.addData("Left servo", fmt(launchOn ? LAUNCH_FIRE_POS : LAUNCH_STOW_POS)
                 + (LEFT_LAUNCH_SERVO_REVERSED ? "   reversed" : ""));
         telemetry.addData("Mode", LAUNCH_TOGGLE ? "toggle" : "hold to fire");
