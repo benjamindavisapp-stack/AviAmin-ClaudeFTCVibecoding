@@ -4,7 +4,10 @@ import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.CRServo;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
+import com.qualcomm.robotcore.hardware.HardwareDevice;
 import com.qualcomm.robotcore.hardware.Servo;
+
+import java.util.Set;
 
 /**
  * Intake servo test. Runs ONE intake servo at a time, at full speed either way,
@@ -113,16 +116,28 @@ public class IntakeServoTest extends OpMode {
             telemetry.addLine();
             telemetry.addData(NAMES[i], typeOf(i));
             if (crServos[i] != null) {
-                telemetry.addData("  Connected at", crServos[i].getConnectionInfo());
+                telemetry.addData("  Config says", where(crServos[i].getController(),
+                        crServos[i].getPortNumber()));
                 telemetry.addData("  Power", "%+.2f", clip(commanded[i], -1, 1));
                 telemetry.addData("  PWM", crServos[i].getController().getPwmStatus());
             } else if (posServos[i] != null) {
-                telemetry.addData("  Connected at", posServos[i].getConnectionInfo());
+                telemetry.addData("  Config says", where(posServos[i].getController(),
+                        posServos[i].getPortNumber()));
                 telemetry.addData("  Position", "%.2f  (0.5 = stop)",
                         clip(0.5 + 0.5 * commanded[i], 0, 1));
                 telemetry.addData("  PWM", posServos[i].getController().getPwmStatus());
             }
         }
+        telemetry.addLine();
+        telemetry.addLine("Check each servo is really plugged into the hub and port above,");
+        telemetry.addLine("black/brown wire on the ground mark beside the port.");
+    }
+
+    /** "Control Hub, servo port 0": where the active configuration puts it. */
+    private String where(HardwareDevice controller, int port) {
+        Set<String> hubs = hardwareMap.getNamesOf(controller);
+        String hub = hubs.isEmpty() ? "unknown hub" : hubs.iterator().next();
+        return hub + ", servo port " + port;
     }
 
     @Override

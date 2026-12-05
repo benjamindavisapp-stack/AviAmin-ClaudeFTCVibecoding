@@ -5,13 +5,16 @@
  *
  *    Square  (gamepad1.x)  -> Intake motor + both intake servos  ON/OFF toggle
  *                             motor CCW, right servo CCW, left servo CW
- *    R2      (right_trigger) -> Flywheel, runs while held, speed set with D-pad
- *                             up / down, spins CW
+ *    D-pad left (hold)     -> Intake motor + servos run BACKWARDS (clear a jam)
+ *    R2      (right_trigger) -> Flywheel ON/OFF toggle (tap), speed set with
+ *                             D-pad up / down, spins CW
  *    L-stick X (left_stick_x) -> Turret, left = CCW, right = CW
  *                             uses encoder, soft limits + position hold
  *    L2      (left_trigger) -> Transfer motor, runs while held
  *    Cross   (gamepad1.a)  -> Both launch servos at once
  *                             right CCW, left CW (hold to fire by default)
+ *    D-pad right           -> Drive: switch FIELD-centric <-> ROBOT-centric
+ *    Triangle (gamepad1.y) -> Drive: SLOW mode on / off
  *    L1      (left_bumper) -> PANIC: cuts everything until released
  *                             (L1 on EITHER controller, so the driver can stop it too)
  *
@@ -24,7 +27,8 @@
  *    robot-centric.
  *
  *    Set DRIVE_ON_GAMEPAD1 = true for a one-controller robot: the drive takes
- *    gamepad1's sticks and the turret moves to D-pad left / right.
+ *    gamepad1's sticks and the turret moves to D-pad left / right, so intake
+ *    reverse moves to Circle and the field/robot switch moves to Share.
  *
  *  IMPORTANT (FTC + PS4): the SDK names buttons after the Xbox layout.
  *    PS4 Cross  = gamepad1.a
@@ -116,13 +120,23 @@ public class BioBuzzTeleOp extends LinearOpMode {
      *       50.9:1  -> 1425.2   (117)   99.5:1  -> 2786.0    (60)
      *     Keep FLYWHEEL_MAX_RPM below the motor's free speed (a 1:1 tests at
      *     about 5400), or the target can't be reached and READY never shows.
+     *     All RPM values are the MOTOR shaft, before the belt to the wheel.
      * ====================================================================== */
-    private static final double TICKS_PER_REV       = 537.7;  // 19.2:1 goBILDA
+    private static final double TICKS_PER_REV       = 28.0;   // 1:1 goBILDA (6000 RPM)
     private static final double FLYWHEEL_MIN_RPM    = 1000.0;
-    private static final double FLYWHEEL_MAX_RPM    = 6000.0;
-    private static final double FLYWHEEL_START_RPM  = 3000.0;
+    private static final double FLYWHEEL_MAX_RPM    = 5400.0; // goBILDA's tested speed
+    private static final double FLYWHEEL_START_RPM  = 5000.0; // headroom to recover after a shot
     private static final double FLYWHEEL_STEP_RPM   = 100.0;  // per D-pad press
     private static final double FLYWHEEL_REPEAT_SEC = 0.10;   // auto-repeat while held
+
+    // Speed-loop tuning (PIDF). With FLYWHEEL_F = 0 the SDK's defaults are used.
+    // To tune: run "Test: Flywheel", let it measure the top speed, then copy
+    // the four numbers it shows here. Raise P if speed recovers slowly after a
+    // shot; lower it if the speed hunts up and down.
+    private static final double FLYWHEEL_P = 0.0;
+    private static final double FLYWHEEL_I = 0.0;
+    private static final double FLYWHEEL_D = 0.0;
+    private static final double FLYWHEEL_F = 0.0;
 
     /* ========================================================================
      *  5. TURRET  (left stick X, encoder)
@@ -149,6 +163,7 @@ public class BioBuzzTeleOp extends LinearOpMode {
     private static final double LAUNCH_FIRE_POS = 1.00;
     private static final boolean LAUNCH_TOGGLE  = false; // false = hold to fire
     private static final double TRIGGER_THRESHOLD = 0.15;
+    private static final double TRIGGER_RELEASE   = 0.05; // R2 tap counts again only below this
 
     /* ========================================================================
      *  8. MECANUM DRIVE  (field-centric)
@@ -156,8 +171,11 @@ public class BioBuzzTeleOp extends LinearOpMode {
     // false = drive on gamepad2 (two drivers; the gamepad1 map above is unchanged)
     // true  = drive on gamepad1 too; the turret then moves to D-pad left / right
     private static final boolean DRIVE_ON_GAMEPAD1 = false;
+    // The operator (gamepad1) switches field/robot-centric with D-pad right and
+    // slow mode with Triangle, in case the IMU drifts or the driver needs precision.
 
     private static final double DRIVE_MAX_POWER   = 1.00;  // lower to tame the robot
+    private static final double DRIVE_SLOW_POWER  = 0.40;  // max power in SLOW mode (Triangle)
     private static final double DRIVE_DEADBAND    = 0.05;
     private static final double STRAFE_CORRECTION = 1.10;  // mecanum strafes a bit slow
     private static final double TURRET_DPAD_POWER = 0.40;  // only if DRIVE_ON_GAMEPAD1
@@ -199,9 +217,17 @@ public class BioBuzzTeleOp extends LinearOpMode {
     private int     imuBadReads = 0;     // yaw reads that came back NaN / infinite
     private double  flPower = 0.0, frPower = 0.0, blPower = 0.0, brPower = 0.0;
 
+    private boolean fieldCentric        = true;   // D-pad right flips (needs the IMU)
+    private boolean slowMode            = false;  // Triangle flips
+    private boolean lastDriveModeButton = false;
+    private boolean lastTriangle        = false;
+
     private final List<String> missing = new ArrayList<>();
 
     private boolean intakeOn  = false;
+    private boolean intakeReversing = false;      // D-pad left held
+    private double  intakeMotorCmd  = 0.0;
+    private double  intakeServoCmd  = 0.0;
     private boolean launchOn  = false;
 
     private boolean lastSquare = false;
@@ -210,8 +236,11 @@ public class BioBuzzTeleOp extends LinearOpMode {
     private double flywheelTargetRpm = FLYWHEEL_START_RPM;
     private int    lastSpeedDir      = 0;
     private double nextSpeedAdjust   = 0.0;
+    private boolean flywheelOn             = false;  // R2 taps this on / off
+    private boolean r2Down                 = false;  // R2 pressed, with a release margin
     private boolean flywheelVelocityFailed = false;
-    private boolean flywheelRunning        = false;  // R2 was held last loop
+    private boolean flywheelRunning        = false;  // spin was commanded last loop
+    private String  flywheelPidf           = "SDK default";
 
     private int    turretHoldTarget = 0;
     private double turretPower      = 0.0;
@@ -233,12 +262,15 @@ public class BioBuzzTeleOp extends LinearOpMode {
         initHardware();
 
         telemetry.addLine("=== BIO BUZZ TELEOP ===");
-        telemetry.addLine("Square: intake ON/OFF");
-        telemetry.addLine("R2: flywheel (D-pad up/down = RPM)");
+        telemetry.addLine("Square: intake ON/OFF | "
+                + (DRIVE_ON_GAMEPAD1 ? "Circle" : "D-pad left") + " (hold): intake reverse");
+        telemetry.addLine("R2 (tap): flywheel ON/OFF (D-pad up/down = RPM)");
         telemetry.addLine(DRIVE_ON_GAMEPAD1
                 ? "D-pad L/R: turret | L2: transfer"
                 : "L-stick: turret | L2: transfer");
         telemetry.addLine("Cross: launch | L1: PANIC STOP");
+        telemetry.addLine((DRIVE_ON_GAMEPAD1 ? "Share" : "D-pad right")
+                + ": field/robot-centric | Triangle: slow mode");
         telemetry.addLine("");
         telemetry.addLine("DRIVE (" + (DRIVE_ON_GAMEPAD1 ? "gamepad1" : "gamepad2")
                 + "): L-stick move, R-stick turn");
@@ -381,6 +413,15 @@ public class BioBuzzTeleOp extends LinearOpMode {
             flywheel.setDirection(FLYWHEEL_REVERSED
                     ? DcMotorSimple.Direction.REVERSE
                     : DcMotorSimple.Direction.FORWARD);
+            if (FLYWHEEL_F > 0.0) {
+                try {
+                    flywheel.setVelocityPIDFCoefficients(
+                            FLYWHEEL_P, FLYWHEEL_I, FLYWHEEL_D, FLYWHEEL_F);
+                    flywheelPidf = "custom";
+                } catch (Exception e) {
+                    flywheelPidf = "custom REJECTED, SDK default";
+                }
+            }
             flywheel.setPower(0.0);
         }
 
@@ -422,6 +463,7 @@ public class BioBuzzTeleOp extends LinearOpMode {
     /* ========================================================================
      *  DRIVE  ->  field-centric mecanum
      *     L-stick = direction on the FIELD, R-stick X = turn, Options = re-zero
+     *     Operator: D-pad right = field/robot-centric, Triangle = slow mode
      * ====================================================================== */
     private void updateDrive() {
         Gamepad driver = DRIVE_ON_GAMEPAD1 ? gamepad1 : gamepad2;
@@ -431,12 +473,21 @@ public class BioBuzzTeleOp extends LinearOpMode {
         if (options && !lastOptions && imuReady) imu.resetYaw();
         lastOptions = options;
 
+        // ---- operator switches: field/robot-centric and slow mode ----
+        boolean modeButton = driveModeButton();
+        if (modeButton && !lastDriveModeButton) fieldCentric = !fieldCentric;
+        lastDriveModeButton = modeButton;
+
+        boolean triangle = gamepad1.y;            // PS4 Triangle
+        if (triangle && !lastTriangle) slowMode = !slowMode;
+        lastTriangle = triangle;
+
         double y    = -deadband(driver.left_stick_y, DRIVE_DEADBAND);  // stick up is negative
         double x    =  deadband(driver.left_stick_x, DRIVE_DEADBAND);
         double turn =  deadband(driver.right_stick_x, DRIVE_DEADBAND);
 
         // ---- rotate the stick vector from field frame into robot frame ----
-        // (no IMU -> skip this and drive robot-centric instead of not at all)
+        // (no IMU, or switched to robot-centric -> skip the rotation)
         if (imuReady) {
             // A bad read would turn every wheel power into NaN; keep the last
             // good heading for this loop instead.
@@ -446,6 +497,8 @@ public class BioBuzzTeleOp extends LinearOpMode {
             } else {
                 headingRad = yaw;
             }
+        }
+        if (imuReady && fieldCentric) {
             double cos = Math.cos(-headingRad);
             double sin = Math.sin(-headingRad);
             double robotX = x * cos - y * sin;
@@ -456,28 +509,47 @@ public class BioBuzzTeleOp extends LinearOpMode {
         x *= STRAFE_CORRECTION;
 
         // ---- mecanum mix, scaled so no wheel is asked for more than 100% ----
+        double maxPower = slowMode ? DRIVE_SLOW_POWER : DRIVE_MAX_POWER;
         double denom = Math.max(Math.abs(y) + Math.abs(x) + Math.abs(turn), 1.0);
         setDrivePowers(
-                DRIVE_MAX_POWER * (y + x + turn) / denom,   // front left
-                DRIVE_MAX_POWER * (y - x - turn) / denom,   // front right
-                DRIVE_MAX_POWER * (y - x + turn) / denom,   // back left
-                DRIVE_MAX_POWER * (y + x - turn) / denom);  // back right
+                maxPower * (y + x + turn) / denom,   // front left
+                maxPower * (y - x - turn) / denom,   // front right
+                maxPower * (y - x + turn) / denom,   // back left
+                maxPower * (y + x - turn) / denom);  // back right
+    }
+
+    /** Field/robot-centric switch: D-pad right, or Share when the turret owns the D-pad. */
+    private boolean driveModeButton() {
+        return DRIVE_ON_GAMEPAD1 ? gamepad1.share : gamepad1.dpad_right;
     }
 
     /* ========================================================================
      *  SQUARE  ->  intake motor + both servos, toggle
+     *  D-pad left (held) -> both run backwards to clear a jam
      * ====================================================================== */
     private void updateIntake() {
         boolean square = gamepad1.x;              // PS4 Square
         if (square && !lastSquare) intakeOn = !intakeOn;
         lastSquare = square;
 
-        double motorPower = intakeOn ? INTAKE_MOTOR_POWER : 0.0;
-        double servoPower = intakeOn ? INTAKE_SERVO_POWER : 0.0;
+        intakeReversing = intakeReverseButton();
 
-        if (intakeMotor != null) intakeMotor.setPower(motorPower);
-        setContinuousPower(intakeRightCR, intakeRightServo, servoPower);
-        setContinuousPower(intakeLeftCR,  intakeLeftServo,  servoPower); // reversed at init
+        if (intakeReversing) {
+            intakeMotorCmd = -INTAKE_MOTOR_POWER;
+            intakeServoCmd = -INTAKE_SERVO_POWER;
+        } else {
+            intakeMotorCmd = intakeOn ? INTAKE_MOTOR_POWER : 0.0;
+            intakeServoCmd = intakeOn ? INTAKE_SERVO_POWER : 0.0;
+        }
+
+        if (intakeMotor != null) intakeMotor.setPower(intakeMotorCmd);
+        setContinuousPower(intakeRightCR, intakeRightServo, intakeServoCmd);
+        setContinuousPower(intakeLeftCR,  intakeLeftServo,  intakeServoCmd); // reversed at init
+    }
+
+    /** Hold to reverse the intake: D-pad left, or Circle when the turret owns the D-pad. */
+    private boolean intakeReverseButton() {
+        return DRIVE_ON_GAMEPAD1 ? gamepad1.b : gamepad1.dpad_left;
     }
 
     /* ========================================================================
@@ -499,7 +571,7 @@ public class BioBuzzTeleOp extends LinearOpMode {
     }
 
     /* ========================================================================
-     *  R2  ->  flywheel while held, D-pad up/down changes RPM
+     *  R2  ->  flywheel ON/OFF (tap), D-pad up/down changes RPM
      * ====================================================================== */
     private void updateFlywheel() {
 
@@ -521,13 +593,19 @@ public class BioBuzzTeleOp extends LinearOpMode {
             lastSpeedDir = 0;
         }
 
+        // ---- R2 tap toggles the flywheel. A press counts once it passes
+        //      TRIGGER_THRESHOLD; the next press only after it drops below
+        //      TRIGGER_RELEASE, so a trigger resting near the threshold
+        //      can't toggle twice. ----
+        boolean wasDown = r2Down;
+        r2Down = gamepad1.right_trigger > (r2Down ? TRIGGER_RELEASE : TRIGGER_THRESHOLD);
+        if (r2Down && !wasDown) flywheelOn = !flywheelOn;
+
         if (flywheel == null) return;
 
-        // ---- run while R2 held ----
-        boolean held = gamepad1.right_trigger > TRIGGER_THRESHOLD;
-        if (!held) {
+        if (!flywheelOn) {
             if (flywheelRunning) {
-                stopFlywheel();                   // on release: always sent
+                stopFlywheel();                   // just switched off: always sent
             } else {
                 flywheel.setPower(0.0);           // while idle: SDK re-sends every 0.5 s
             }
@@ -558,8 +636,8 @@ public class BioBuzzTeleOp extends LinearOpMode {
     /**
      * Stops the flywheel. In closed loop the stop is sent as a velocity target:
      * the SDK skips a setPower(0) that matches the last power it sent less than
-     * 0.5 s ago, and setVelocity() doesn't update that record, so a quick tap
-     * of R2 could otherwise leave the wheel running for up to half a second.
+     * 0.5 s ago, and setVelocity() doesn't update that record, so a stop could
+     * otherwise be delayed by up to half a second.
      */
     private void stopFlywheel() {
         if (flywheel == null) return;
@@ -627,10 +705,16 @@ public class BioBuzzTeleOp extends LinearOpMode {
      * ====================================================================== */
     private void panicStop() {
         intakeOn = false;
+        intakeReversing = false;
         launchOn = false;
-        flywheelTargetRpm = FLYWHEEL_MIN_RPM;
+        flywheelOn = false;   // stays off until R2 is tapped again; the target RPM is kept
+        // Remember the buttons as they are now, so nothing held during the
+        // panic counts as a fresh press when L1 is released.
         lastSquare = gamepad1.x;
         lastCross  = gamepad1.a;
+        lastTriangle = gamepad1.y;
+        lastDriveModeButton = driveModeButton();
+        r2Down = gamepad1.right_trigger > TRIGGER_RELEASE;
         lastOptions = (DRIVE_ON_GAMEPAD1 ? gamepad1 : gamepad2).options;
         stopEverything();
     }
@@ -638,6 +722,8 @@ public class BioBuzzTeleOp extends LinearOpMode {
     private void stopEverything() {
         setDrivePowers(0.0, 0.0, 0.0, 0.0);
 
+        intakeMotorCmd = 0.0;
+        intakeServoCmd = 0.0;
         if (intakeMotor != null) intakeMotor.setPower(0.0);
         setContinuousPower(intakeRightCR, intakeRightServo, 0.0);
         setContinuousPower(intakeLeftCR,  intakeLeftServo,  0.0);
@@ -666,16 +752,13 @@ public class BioBuzzTeleOp extends LinearOpMode {
         telemetry.addLine("=== BIO BUZZ TELEOP ===");
         telemetry.addData("Loop", Math.round(lastLoopMs) + " ms   (R1 = detail)");
 
-        telemetry.addData("Drive", imuReady
-                ? "FIELD  " + Math.round(Math.toDegrees(headingRad)) + " deg"
-                : "ROBOT-centric (IMU " + imuStatus + ")");
+        telemetry.addData("Drive", driveModeText());
 
-        telemetry.addData("Intake", intakeOn ? "ON" : "OFF");
+        telemetry.addData("Intake", intakeStateText());
 
         if (flywheel != null) {
             double rpm = flywheel.getVelocity() * 60.0 / TICKS_PER_REV;
-            boolean held = gamepad1.right_trigger > TRIGGER_THRESHOLD;
-            String state = !held ? "IDLE"
+            String state = !flywheelOn ? "OFF"
                     : (Math.abs(rpm - flywheelTargetRpm) <= 0.10 * flywheelTargetRpm ? "READY" : "SPIN");
             telemetry.addData("Flywheel", state + "  "
                     + Math.round(flywheelTargetRpm) + "/" + Math.round(rpm) + " RPM");
@@ -705,7 +788,9 @@ public class BioBuzzTeleOp extends LinearOpMode {
         // ----------------------------- drive ----------------------------
         Gamepad driver = DRIVE_ON_GAMEPAD1 ? gamepad1 : gamepad2;
         telemetry.addLine("-- DRIVE [" + (DRIVE_ON_GAMEPAD1 ? "gamepad1" : "gamepad2") + "] --");
-        telemetry.addData("Mode", imuReady ? "FIELD-centric" : "ROBOT-centric");
+        telemetry.addData("Mode", driveModeText());
+        telemetry.addData("Speed", (slowMode ? "SLOW " + fmt(DRIVE_SLOW_POWER) : "FULL "
+                + fmt(DRIVE_MAX_POWER)) + "   (Triangle = slow mode)");
         telemetry.addData("IMU", imuStatus
                 + (imuBadReads > 0 ? "   (" + imuBadReads + " bad reads)" : ""));
         telemetry.addData("Heading", imuReady
@@ -717,34 +802,35 @@ public class BioBuzzTeleOp extends LinearOpMode {
         telemetry.addData("Back",  "L " + fmt(blPower) + "   R " + fmt(brPower));
 
         // ---------------------------- intake ----------------------------
-        telemetry.addLine("-- INTAKE [Square] --");
-        telemetry.addData("State", intakeOn ? "ON" : "OFF");
-        telemetry.addData("Motor", fmt(intakeOn ? INTAKE_MOTOR_POWER : 0.0));
-        telemetry.addData("Right servo", fmt(intakeOn ? INTAKE_SERVO_POWER : 0.0)
+        telemetry.addLine("-- INTAKE [Square, " + (DRIVE_ON_GAMEPAD1 ? "Circle" : "D-pad left")
+                + " = reverse] --");
+        telemetry.addData("State", intakeStateText());
+        telemetry.addData("Motor", fmt(intakeMotorCmd));
+        telemetry.addData("Right servo", fmt(intakeServoCmd)
                 + "   " + crType(intakeRightCR, intakeRightServo)
                 + (RIGHT_INTAKE_SERVO_REVERSED ? " reversed" : ""));
-        telemetry.addData("Left servo", fmt(intakeOn ? INTAKE_SERVO_POWER : 0.0)
+        telemetry.addData("Left servo", fmt(intakeServoCmd)
                 + "   " + crType(intakeLeftCR, intakeLeftServo)
                 + (LEFT_INTAKE_SERVO_REVERSED ? " reversed" : ""));
 
         // --------------------------- flywheel ---------------------------
-        telemetry.addLine("-- FLYWHEEL [R2] --");
+        telemetry.addLine("-- FLYWHEEL [R2 tap] --");
         if (flywheel == null) {
             telemetry.addData("State", "MISSING");
         } else {
             double actualRpm = flywheel.getVelocity() * 60.0 / TICKS_PER_REV;
-            boolean held = gamepad1.right_trigger > TRIGGER_THRESHOLD;
             double error = actualRpm - flywheelTargetRpm;
-            boolean ready = held && Math.abs(error) <= 0.10 * flywheelTargetRpm;
+            boolean ready = flywheelOn && Math.abs(error) <= 0.10 * flywheelTargetRpm;
             long percent = flywheelTargetRpm > 0
                     ? Math.round(100.0 * actualRpm / flywheelTargetRpm) : 0;
 
-            telemetry.addData("State", !held ? "IDLE" : (ready ? "READY" : "SPINNING UP"));
+            telemetry.addData("State", !flywheelOn ? "OFF" : (ready ? "READY" : "SPINNING UP"));
             telemetry.addData("Target", Math.round(flywheelTargetRpm) + " RPM");
             telemetry.addData("Actual", Math.round(actualRpm) + " RPM  (" + percent + "%)");
             telemetry.addData("Error", Math.round(error) + " RPM");
             telemetry.addData("Commanded", Math.round(flywheelCommandedTps) + " ticks/s");
-            telemetry.addData("Control", flywheelVelocityFailed ? "POWER FALLBACK" : "closed loop");
+            telemetry.addData("Control", flywheelVelocityFailed ? "POWER FALLBACK"
+                    : "closed loop, PIDF " + flywheelPidf);
         }
 
         // ---------------------------- turret ----------------------------
@@ -787,6 +873,7 @@ public class BioBuzzTeleOp extends LinearOpMode {
         telemetry.addLine("-- GAMEPAD 1 --");
         telemetry.addData("Buttons", "Square " + bit(gamepad1.x)
                 + "   Cross " + bit(gamepad1.a)
+                + "   Triangle " + bit(gamepad1.y)
                 + "   L1 " + bit(gamepad1.left_bumper)
                 + "   R1 " + bit(gamepad1.right_bumper));
         telemetry.addData("Triggers", "L2 " + fmt(gamepad1.left_trigger)
@@ -810,6 +897,25 @@ public class BioBuzzTeleOp extends LinearOpMode {
         telemetry.addData(NAME_BACK_LEFT, ok(NAME_BACK_LEFT));
         telemetry.addData(NAME_BACK_RIGHT, ok(NAME_BACK_RIGHT));
         telemetry.addData(NAME_IMU, ok(NAME_IMU));
+    }
+
+    /** "FIELD  12 deg", or ROBOT-centric with the reason, plus SLOW when on. */
+    private String driveModeText() {
+        String text;
+        if (!imuReady) {
+            text = "ROBOT-centric (IMU " + imuStatus + ")";
+        } else if (!fieldCentric) {
+            text = "ROBOT-centric (switched, "
+                    + (DRIVE_ON_GAMEPAD1 ? "Share" : "D-pad right") + ")";
+        } else {
+            text = "FIELD  " + Math.round(Math.toDegrees(headingRad)) + " deg";
+        }
+        return text + (slowMode ? "  SLOW" : "");
+    }
+
+    private String intakeStateText() {
+        if (intakeReversing) return "REVERSE";
+        return intakeOn ? "ON" : "OFF";
     }
 
     private String crType(CRServo cr, Servo servo) {

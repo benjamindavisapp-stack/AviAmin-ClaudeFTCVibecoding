@@ -5,6 +5,8 @@ import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
 
+import java.util.Set;
+
 /**
  * Drive motor test. Runs ONE drive motor at a time so you can check that each
  * name in the robot configuration really is that wheel, and which way it spins.
@@ -83,7 +85,9 @@ public class DriveMotorTest extends OpMode {
             telemetry.addLine("MISSING: no device named " + NAMES[selected]
                     + " in the active configuration.");
         } else {
-            telemetry.addData("Connected at", m.getConnectionInfo());
+            Set<String> hubs = hardwareMap.getNamesOf(m.getController());
+            telemetry.addData("Config says", "%s, motor port %d",
+                    hubs.isEmpty() ? "unknown hub" : hubs.iterator().next(), m.getPortNumber());
             telemetry.addData("Power", "%+.2f", power);
             telemetry.addData("Encoder", "%d ticks (stays 0 if no encoder cable)",
                     m.getCurrentPosition());
