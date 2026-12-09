@@ -97,9 +97,11 @@ public class BioBuzzTeleOp extends LinearOpMode {
     private static final boolean LEFT_LAUNCH_SERVO_REVERSED  = true;  // left runs CW, right CCW
     private static final boolean RIGHT_LAUNCH_SERVO_REVERSED = false;
 
-    // Mecanum: the left side normally runs reversed. Test with the robot on
-    // blocks: push the drive stick straight up and every wheel must roll forward.
-    private static final boolean FRONT_LEFT_REVERSED  = true;
+    // Set from a test on this robot (front wheels belt-driven, back wheels on
+    // 90 degree gearboxes): only the back left runs reversed, not the usual
+    // whole left side. Re-check after any drivetrain change: robot on blocks,
+    // push the drive stick straight up, and every wheel must roll forward.
+    private static final boolean FRONT_LEFT_REVERSED  = false; // rolled backward when true
     private static final boolean BACK_LEFT_REVERSED   = true;
     private static final boolean FRONT_RIGHT_REVERSED = false;
     private static final boolean BACK_RIGHT_REVERSED  = false;
