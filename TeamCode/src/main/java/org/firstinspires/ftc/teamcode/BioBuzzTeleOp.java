@@ -85,11 +85,10 @@ public class BioBuzzTeleOp extends LinearOpMode {
      *  2. DIRECTION FLAGS  --  flip ONE boolean if something spins backwards
      * ====================================================================== */
     private static final boolean INTAKE_MOTOR_REVERSED       = false; // CCW = FORWARD
-    // Intake servos turn opposite ways (left CW, right CCW). On the robot the
-    // right ran backwards with RIGHT = false, so both are flipped from the
-    // first guess: same servos, same mistake. Re-check the left once it runs.
-    private static final boolean LEFT_INTAKE_SERVO_REVERSED  = false;
-    private static final boolean RIGHT_INTAKE_SERVO_REVERSED = true;
+    // Intake servos turn opposite ways (left CW, right CCW). Set by the team
+    // from the robot; flip one if that servo pushes pieces out instead of in.
+    private static final boolean LEFT_INTAKE_SERVO_REVERSED  = true;
+    private static final boolean RIGHT_INTAKE_SERVO_REVERSED = false;
     private static final boolean FLYWHEEL_REVERSED           = false; // CW = FORWARD
     private static final boolean TURRET_REVERSED             = false; // stick left = CCW
 
