@@ -3,14 +3,14 @@
  * ----------------------------------------------------------------------------
  *  Control map (from the team spreadsheet):
  *
- *    Square  (gamepad1.x)  -> Intake motor + both intake servos  ON/OFF toggle
+ *    L2      (left_trigger) -> Intake motor + both intake servos + transfer,
+ *                             run while held
  *                             motor CCW, right servo CCW, left servo CW
- *    D-pad left (hold)     -> Intake motor + servos run BACKWARDS (clear a jam)
+ *    D-pad left (hold)     -> Intake motor, servos + transfer run BACKWARDS (clear a jam)
  *    R2      (right_trigger) -> Flywheel ON/OFF toggle (tap), speed set with
  *                             D-pad up / down, spins CW
  *    L-stick X (left_stick_x) -> Turret, left = CCW, right = CW
  *                             uses encoder, soft limits + position hold
- *    L2      (left_trigger) -> Transfer motor, runs while held
  *    Cross   (gamepad1.a)  -> Both launch servos at once
  *                             right CCW, left CW (hold to fire by default)
  *    Triangle (gamepad1.y) -> Drive: SLOW mode on / off
@@ -107,7 +107,7 @@ public class BioBuzzTeleOp extends LinearOpMode {
     private static final boolean BACK_RIGHT_REVERSED  = false;
 
     /* ========================================================================
-     *  3. INTAKE
+     *  3. INTAKE  (L2 held; the transfer runs with it)
      * ====================================================================== */
     private static final double INTAKE_MOTOR_POWER = 1.00;
     private static final double INTAKE_SERVO_POWER = 1.00;
@@ -154,7 +154,7 @@ public class BioBuzzTeleOp extends LinearOpMode {
     private static final double TURRET_HOLD_MAX_POWER = 0.30;
 
     /* ========================================================================
-     *  6. TRANSFER  (L2)
+     *  6. TRANSFER  (runs with the intake on L2)
      * ====================================================================== */
     private static final double TRANSFER_POWER = 1.00;
 
@@ -227,13 +227,13 @@ public class BioBuzzTeleOp extends LinearOpMode {
 
     private final List<String> missing = new ArrayList<>();
 
-    private boolean intakeOn  = false;
+    private boolean intakeRunning   = false;      // L2 held
     private boolean intakeReversing = false;      // D-pad left held
     private double  intakeMotorCmd  = 0.0;
     private double  intakeServoCmd  = 0.0;
+    private double  transferCmd     = 0.0;
     private boolean launchOn  = false;
 
-    private boolean lastSquare = false;
     private boolean lastCross  = false;
 
     private double flywheelTargetRpm = FLYWHEEL_START_RPM;
@@ -265,12 +265,10 @@ public class BioBuzzTeleOp extends LinearOpMode {
         initHardware();
 
         telemetry.addLine("=== BIO BUZZ TELEOP ===");
-        telemetry.addLine("Square: intake ON/OFF | "
-                + (DRIVE_ON_GAMEPAD1 ? "Circle" : "D-pad left") + " (hold): intake reverse");
+        telemetry.addLine("L2 (hold): intake + transfer | "
+                + (DRIVE_ON_GAMEPAD1 ? "Circle" : "D-pad left") + " (hold): reverse");
         telemetry.addLine("R2 (tap): flywheel ON/OFF (D-pad up/down = RPM)");
-        telemetry.addLine(DRIVE_ON_GAMEPAD1
-                ? "D-pad L/R: turret | L2: transfer"
-                : "L-stick: turret | L2: transfer");
+        telemetry.addLine(DRIVE_ON_GAMEPAD1 ? "D-pad L/R: turret" : "L-stick: turret");
         telemetry.addLine("Cross: launch | L1: PANIC STOP");
         telemetry.addLine("Triangle: drive slow mode");
         telemetry.addLine("");
@@ -323,7 +321,6 @@ public class BioBuzzTeleOp extends LinearOpMode {
             updateLaunch();
             updateFlywheel();
             updateTurret();
-            updateTransfer();
 
             updateTelemetry();
             telemetry.update();
@@ -528,27 +525,23 @@ public class BioBuzzTeleOp extends LinearOpMode {
     }
 
     /* ========================================================================
-     *  SQUARE  ->  intake motor + both servos, toggle
-     *  D-pad left (held) -> both run backwards to clear a jam
+     *  L2 (held)  ->  intake motor + both servos + transfer, together
+     *  D-pad left (held) -> all of them run backwards to clear a jam
      * ====================================================================== */
     private void updateIntake() {
-        boolean square = gamepad1.x;              // PS4 Square
-        if (square && !lastSquare) intakeOn = !intakeOn;
-        lastSquare = square;
-
+        intakeRunning   = gamepad1.left_trigger > TRIGGER_THRESHOLD;   // PS4 L2
         intakeReversing = intakeReverseButton();
 
-        if (intakeReversing) {
-            intakeMotorCmd = -INTAKE_MOTOR_POWER;
-            intakeServoCmd = -INTAKE_SERVO_POWER;
-        } else {
-            intakeMotorCmd = intakeOn ? INTAKE_MOTOR_POWER : 0.0;
-            intakeServoCmd = intakeOn ? INTAKE_SERVO_POWER : 0.0;
-        }
+        // +1 = collect, -1 = clear a jam (wins over L2), 0 = stopped
+        double dir = intakeReversing ? -1.0 : (intakeRunning ? 1.0 : 0.0);
+        intakeMotorCmd = dir * INTAKE_MOTOR_POWER;
+        intakeServoCmd = dir * INTAKE_SERVO_POWER;
+        transferCmd    = dir * TRANSFER_POWER;
 
         if (intakeMotor != null) intakeMotor.setPower(intakeMotorCmd);
         setContinuousPower(intakeRightCR, intakeRightServo, intakeServoCmd);
         setContinuousPower(intakeLeftCR,  intakeLeftServo,  intakeServoCmd); // reversed at init
+        if (transfer != null) transfer.setPower(transferCmd);
     }
 
     /** Hold to reverse the intake: D-pad left, or Circle when the turret owns the D-pad. */
@@ -696,25 +689,15 @@ public class BioBuzzTeleOp extends LinearOpMode {
     }
 
     /* ========================================================================
-     *  L2  ->  transfer while held
-     * ====================================================================== */
-    private void updateTransfer() {
-        if (transfer == null) return;
-        boolean held = gamepad1.left_trigger > TRIGGER_THRESHOLD;
-        transfer.setPower(held ? TRANSFER_POWER : 0.0);
-    }
-
-    /* ========================================================================
      *  PANIC / SHUTDOWN
      * ====================================================================== */
     private void panicStop() {
-        intakeOn = false;
+        intakeRunning = false;
         intakeReversing = false;
         launchOn = false;
         flywheelOn = false;   // stays off until R2 is tapped again; the target RPM is kept
         // Remember the buttons as they are now, so nothing held during the
         // panic counts as a fresh press when L1 is released.
-        lastSquare = gamepad1.x;
         lastCross  = gamepad1.a;
         lastTriangle = gamepad1.y;
         lastDriveModeButton = driveModeButton();
@@ -728,6 +711,7 @@ public class BioBuzzTeleOp extends LinearOpMode {
 
         intakeMotorCmd = 0.0;
         intakeServoCmd = 0.0;
+        transferCmd    = 0.0;
         if (intakeMotor != null) intakeMotor.setPower(0.0);
         setContinuousPower(intakeRightCR, intakeRightServo, 0.0);
         setContinuousPower(intakeLeftCR,  intakeLeftServo,  0.0);
@@ -778,7 +762,7 @@ public class BioBuzzTeleOp extends LinearOpMode {
             telemetry.addData("Turret", "MISSING");
         }
 
-        telemetry.addData("Transfer", gamepad1.left_trigger > TRIGGER_THRESHOLD ? "RUN" : "STOP");
+        telemetry.addData("Transfer", transferStateText());
         telemetry.addData("Launch", launchOn ? "FIRE" : "STOW");
         telemetry.addData("Missing", missing.isEmpty() ? "none" : missing.toString());
     }
@@ -806,7 +790,7 @@ public class BioBuzzTeleOp extends LinearOpMode {
         telemetry.addData("Back",  "L " + fmt(blPower) + "   R " + fmt(brPower));
 
         // ---------------------------- intake ----------------------------
-        telemetry.addLine("-- INTAKE [Square, " + (DRIVE_ON_GAMEPAD1 ? "Circle" : "D-pad left")
+        telemetry.addLine("-- INTAKE [L2 hold, " + (DRIVE_ON_GAMEPAD1 ? "Circle" : "D-pad left")
                 + " = reverse] --");
         telemetry.addData("State", intakeStateText());
         telemetry.addData("Motor", fmt(intakeMotorCmd));
@@ -859,10 +843,9 @@ public class BioBuzzTeleOp extends LinearOpMode {
         }
 
         // --------------------------- transfer ---------------------------
-        telemetry.addLine("-- TRANSFER [L2] --");
-        boolean transferOn = gamepad1.left_trigger > TRIGGER_THRESHOLD;
-        telemetry.addData("State", transfer == null ? "MISSING" : (transferOn ? "RUN" : "STOP"));
-        telemetry.addData("Power", fmt(transferOn ? TRANSFER_POWER : 0.0));
+        telemetry.addLine("-- TRANSFER [runs with the intake] --");
+        telemetry.addData("State", transfer == null ? "MISSING" : transferStateText());
+        telemetry.addData("Power", fmt(transferCmd));
 
         // ---------------------------- launch ----------------------------
         telemetry.addLine("-- LAUNCH [Cross] --");
@@ -919,7 +902,13 @@ public class BioBuzzTeleOp extends LinearOpMode {
 
     private String intakeStateText() {
         if (intakeReversing) return "REVERSE";
-        return intakeOn ? "ON" : "OFF";
+        return intakeRunning ? "ON" : "OFF";
+    }
+
+    private String transferStateText() {
+        if (transferCmd > 0.0) return "RUN";
+        if (transferCmd < 0.0) return "REVERSE";
+        return "STOP";
     }
 
     private String crType(CRServo cr, Servo servo) {
