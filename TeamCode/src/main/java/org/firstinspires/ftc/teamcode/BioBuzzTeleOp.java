@@ -75,10 +75,11 @@ public class BioBuzzTeleOp extends LinearOpMode {
     private static final String NAME_TURRET       = "turretMotor";
     private static final String NAME_TRANSFER     = "transferMotor";
 
-    private static final String NAME_FRONT_LEFT   = "frontLeftMotor";
-    private static final String NAME_FRONT_RIGHT  = "frontRightMotor";
-    private static final String NAME_BACK_LEFT    = "backLeftMotor";
-    private static final String NAME_BACK_RIGHT   = "backRightMotor";
+    // Drive names and flags are not private: Test: Drive D-pad reads them too.
+    static final String NAME_FRONT_LEFT   = "frontLeftMotor";
+    static final String NAME_FRONT_RIGHT  = "frontRightMotor";
+    static final String NAME_BACK_LEFT    = "backLeftMotor";
+    static final String NAME_BACK_RIGHT   = "backRightMotor";
     private static final String NAME_IMU          = "imu";   // Control Hub default name
 
     /* ========================================================================
@@ -96,10 +97,10 @@ public class BioBuzzTeleOp extends LinearOpMode {
     // wheels on 90 degree gearboxes): only the back left runs reversed.
     // Re-check after any drivetrain change: robot on blocks, push the drive
     // stick straight up, and every wheel must roll forward.
-    private static final boolean FRONT_LEFT_REVERSED  = false;
-    private static final boolean BACK_LEFT_REVERSED   = true;
-    private static final boolean FRONT_RIGHT_REVERSED = false;
-    private static final boolean BACK_RIGHT_REVERSED  = false;
+    static final boolean FRONT_LEFT_REVERSED  = false;
+    static final boolean BACK_LEFT_REVERSED   = true;
+    static final boolean FRONT_RIGHT_REVERSED = false;
+    static final boolean BACK_RIGHT_REVERSED  = false;
 
     /* ========================================================================
      *  3. INTAKE  (L2 held; the transfer runs with it)
