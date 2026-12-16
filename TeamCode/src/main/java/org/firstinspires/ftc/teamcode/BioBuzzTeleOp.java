@@ -13,7 +13,6 @@
  *    L2      (left_trigger) -> Transfer motor, runs while held
  *    Cross   (gamepad1.a)  -> Both launch servos at once
  *                             right CCW, left CW (hold to fire by default)
- *    D-pad right           -> Drive: switch FIELD-centric <-> ROBOT-centric
  *    Triangle (gamepad1.y) -> Drive: SLOW mode on / off
  *    L1      (left_bumper) -> PANIC: cuts everything until released
  *                             (L1 on EITHER controller, so the driver can stop it too)
@@ -22,6 +21,7 @@
  *    L-stick  -> move relative to the FIELD (up = away from the driver)
  *    R-stick X -> turn
  *    Options  -> reset "forward" to the way the robot faces right now
+ *    D-pad right -> switch FIELD-centric <-> ROBOT-centric
  *    The heading is zeroed at INIT, so point the robot AWAY from the driver
  *    before pressing INIT. If the IMU is missing the drive still works, but
  *    robot-centric.
@@ -127,7 +127,7 @@ public class BioBuzzTeleOp extends LinearOpMode {
     private static final double TICKS_PER_REV       = 28.0;   // 1:1 goBILDA (6000 RPM)
     private static final double FLYWHEEL_MIN_RPM    = 1000.0;
     private static final double FLYWHEEL_MAX_RPM    = 5400.0; // goBILDA's tested speed
-    private static final double FLYWHEEL_START_RPM  = 5000.0; // headroom to recover after a shot
+    private static final double FLYWHEEL_START_RPM  = 2500.0; // raise with D-pad up as needed
     private static final double FLYWHEEL_STEP_RPM   = 100.0;  // per D-pad press
     private static final double FLYWHEEL_REPEAT_SEC = 0.10;   // auto-repeat while held
 
@@ -173,8 +173,9 @@ public class BioBuzzTeleOp extends LinearOpMode {
     // false = drive on gamepad2 (two drivers; the gamepad1 map above is unchanged)
     // true  = drive on gamepad1 too; the turret then moves to D-pad left / right
     private static final boolean DRIVE_ON_GAMEPAD1 = false;
-    // The operator (gamepad1) switches field/robot-centric with D-pad right and
-    // slow mode with Triangle, in case the IMU drifts or the driver needs precision.
+    // The driver switches field/robot-centric with D-pad right (Share when
+    // DRIVE_ON_GAMEPAD1, since the turret owns the D-pad), in case the IMU
+    // drifts. The operator (gamepad1) switches slow mode with Triangle.
 
     private static final double DRIVE_MAX_POWER   = 1.00;  // lower to tame the robot
     private static final double DRIVE_SLOW_POWER  = 0.40;  // max power in SLOW mode (Triangle)
@@ -219,7 +220,7 @@ public class BioBuzzTeleOp extends LinearOpMode {
     private int     imuBadReads = 0;     // yaw reads that came back NaN / infinite
     private double  flPower = 0.0, frPower = 0.0, blPower = 0.0, brPower = 0.0;
 
-    private boolean fieldCentric        = true;   // D-pad right flips (needs the IMU)
+    private boolean fieldCentric        = true;   // driver's D-pad right flips (needs the IMU)
     private boolean slowMode            = false;  // Triangle flips
     private boolean lastDriveModeButton = false;
     private boolean lastTriangle        = false;
@@ -271,12 +272,12 @@ public class BioBuzzTeleOp extends LinearOpMode {
                 ? "D-pad L/R: turret | L2: transfer"
                 : "L-stick: turret | L2: transfer");
         telemetry.addLine("Cross: launch | L1: PANIC STOP");
-        telemetry.addLine((DRIVE_ON_GAMEPAD1 ? "Share" : "D-pad right")
-                + ": field/robot-centric | Triangle: slow mode");
+        telemetry.addLine("Triangle: drive slow mode");
         telemetry.addLine("");
         telemetry.addLine("DRIVE (" + (DRIVE_ON_GAMEPAD1 ? "gamepad1" : "gamepad2")
                 + "): L-stick move, R-stick turn");
-        telemetry.addLine("Options: reset field heading");
+        telemetry.addLine("Options: reset field heading | "
+                + (DRIVE_ON_GAMEPAD1 ? "Share" : "D-pad right") + ": field/robot-centric");
         if (imuReady) {
             telemetry.addLine("Field-centric ON. Robot must face AWAY from the driver now.");
         } else {
@@ -465,7 +466,8 @@ public class BioBuzzTeleOp extends LinearOpMode {
     /* ========================================================================
      *  DRIVE  ->  field-centric mecanum
      *     L-stick = direction on the FIELD, R-stick X = turn, Options = re-zero
-     *     Operator: D-pad right = field/robot-centric, Triangle = slow mode
+     *     D-pad right = field/robot-centric (Share if DRIVE_ON_GAMEPAD1)
+     *     Operator: Triangle = slow mode
      * ====================================================================== */
     private void updateDrive() {
         Gamepad driver = DRIVE_ON_GAMEPAD1 ? gamepad1 : gamepad2;
@@ -475,7 +477,7 @@ public class BioBuzzTeleOp extends LinearOpMode {
         if (options && !lastOptions && imuReady) imu.resetYaw();
         lastOptions = options;
 
-        // ---- operator switches: field/robot-centric and slow mode ----
+        // ---- switches: field/robot-centric (driver), slow mode (operator) ----
         boolean modeButton = driveModeButton();
         if (modeButton && !lastDriveModeButton) fieldCentric = !fieldCentric;
         lastDriveModeButton = modeButton;
@@ -520,9 +522,9 @@ public class BioBuzzTeleOp extends LinearOpMode {
                 maxPower * (y + x - turn) / denom);  // back right
     }
 
-    /** Field/robot-centric switch: D-pad right, or Share when the turret owns the D-pad. */
+    /** Field/robot-centric switch on the drive controller: D-pad right, or Share when the turret owns the D-pad. */
     private boolean driveModeButton() {
-        return DRIVE_ON_GAMEPAD1 ? gamepad1.share : gamepad1.dpad_right;
+        return DRIVE_ON_GAMEPAD1 ? gamepad1.share : gamepad2.dpad_right;
     }
 
     /* ========================================================================
