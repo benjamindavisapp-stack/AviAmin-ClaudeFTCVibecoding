@@ -11,8 +11,6 @@
  *                             D-pad up / down, spins CW
  *    L-stick X (left_stick_x) -> Turret, left = CCW, right = CW
  *                             uses encoder, soft limits + position hold
- *    Cross   (gamepad1.a)  -> Both launch servos at once
- *                             right CCW, left CW (hold to fire by default)
  *    Triangle (gamepad1.y) -> Drive: SLOW mode on / off
  *    L1      (left_bumper) -> PANIC: cuts everything until released
  *                             (L1 on EITHER controller, so the driver can stop it too)
@@ -77,9 +75,6 @@ public class BioBuzzTeleOp extends LinearOpMode {
     private static final String NAME_TURRET       = "turretMotor";
     private static final String NAME_TRANSFER     = "transferMotor";
 
-    private static final String NAME_LAUNCH_RIGHT = "launchRightServo";
-    private static final String NAME_LAUNCH_LEFT  = "launchLeftServo";
-
     private static final String NAME_FRONT_LEFT   = "frontLeftMotor";
     private static final String NAME_FRONT_RIGHT  = "frontRightMotor";
     private static final String NAME_BACK_LEFT    = "backLeftMotor";
@@ -94,8 +89,6 @@ public class BioBuzzTeleOp extends LinearOpMode {
     private static final boolean RIGHT_INTAKE_SERVO_REVERSED = false;
     private static final boolean FLYWHEEL_REVERSED           = false; // CW = FORWARD
     private static final boolean TURRET_REVERSED             = false; // stick left = CCW
-    private static final boolean LEFT_LAUNCH_SERVO_REVERSED  = true;  // left runs CW, right CCW
-    private static final boolean RIGHT_LAUNCH_SERVO_REVERSED = false;
 
     // Set from a test on this robot (front wheels belt-driven, back wheels on
     // 90 degree gearboxes): only the back left runs reversed, not the usual
@@ -159,12 +152,9 @@ public class BioBuzzTeleOp extends LinearOpMode {
     private static final double TRANSFER_POWER = 1.00;
 
     /* ========================================================================
-     *  7. LAUNCH SERVOS  (Cross)
+     *  7. TRIGGERS  (L2, R2)
      * ====================================================================== */
-    private static final double LAUNCH_STOW_POS = 0.00;
-    private static final double LAUNCH_FIRE_POS = 1.00;
-    private static final boolean LAUNCH_TOGGLE  = false; // false = hold to fire
-    private static final double TRIGGER_THRESHOLD = 0.15;
+    private static final double TRIGGER_THRESHOLD = 0.15; // counts as pressed past this
     private static final double TRIGGER_RELEASE   = 0.05; // R2 tap counts again only below this
 
     /* ========================================================================
@@ -204,9 +194,6 @@ public class BioBuzzTeleOp extends LinearOpMode {
     private DcMotor   turret;
     private DcMotor   transfer;
 
-    private Servo launchRight;
-    private Servo launchLeft;
-
     private DcMotor frontLeft;
     private DcMotor frontRight;
     private DcMotor backLeft;
@@ -232,9 +219,6 @@ public class BioBuzzTeleOp extends LinearOpMode {
     private double  intakeMotorCmd  = 0.0;
     private double  intakeServoCmd  = 0.0;
     private double  transferCmd     = 0.0;
-    private boolean launchOn  = false;
-
-    private boolean lastCross  = false;
 
     private double flywheelTargetRpm = FLYWHEEL_START_RPM;
     private int    lastSpeedDir      = 0;
@@ -269,7 +253,7 @@ public class BioBuzzTeleOp extends LinearOpMode {
                 + (DRIVE_ON_GAMEPAD1 ? "Circle" : "D-pad left") + " (hold): reverse");
         telemetry.addLine("R2 (tap): flywheel ON/OFF (D-pad up/down = RPM)");
         telemetry.addLine(DRIVE_ON_GAMEPAD1 ? "D-pad L/R: turret" : "L-stick: turret");
-        telemetry.addLine("Cross: launch | L1: PANIC STOP");
+        telemetry.addLine("L1: PANIC STOP");
         telemetry.addLine("Triangle: drive slow mode");
         telemetry.addLine("");
         telemetry.addLine("DRIVE (" + (DRIVE_ON_GAMEPAD1 ? "gamepad1" : "gamepad2")
@@ -318,7 +302,6 @@ public class BioBuzzTeleOp extends LinearOpMode {
 
             updateDrive();
             updateIntake();
-            updateLaunch();
             updateFlywheel();
             updateTurret();
 
@@ -352,9 +335,6 @@ public class BioBuzzTeleOp extends LinearOpMode {
         flywheel    = safeGet(DcMotorEx.class, NAME_FLYWHEEL);
         turret      = safeGet(DcMotor.class,   NAME_TURRET);
         transfer    = safeGet(DcMotor.class,   NAME_TRANSFER);
-
-        launchRight = safeGet(Servo.class, NAME_LAUNCH_RIGHT);
-        launchLeft  = safeGet(Servo.class, NAME_LAUNCH_LEFT);
 
         frontLeft   = safeGet(DcMotor.class, NAME_FRONT_LEFT);
         frontRight  = safeGet(DcMotor.class, NAME_FRONT_RIGHT);
@@ -443,20 +423,6 @@ public class BioBuzzTeleOp extends LinearOpMode {
             transfer.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.FLOAT);
             transfer.setDirection(DcMotorSimple.Direction.FORWARD);
             transfer.setPower(0.0);
-        }
-
-        // ---- launch servos ----
-        if (launchRight != null) {
-            launchRight.setDirection(RIGHT_LAUNCH_SERVO_REVERSED
-                    ? Servo.Direction.REVERSE
-                    : Servo.Direction.FORWARD);
-            launchRight.setPosition(LAUNCH_STOW_POS);
-        }
-        if (launchLeft != null) {
-            launchLeft.setDirection(LEFT_LAUNCH_SERVO_REVERSED
-                    ? Servo.Direction.REVERSE
-                    : Servo.Direction.FORWARD);
-            launchLeft.setPosition(LAUNCH_STOW_POS);
         }
     }
 
@@ -547,24 +513,6 @@ public class BioBuzzTeleOp extends LinearOpMode {
     /** Hold to reverse the intake: D-pad left, or Circle when the turret owns the D-pad. */
     private boolean intakeReverseButton() {
         return DRIVE_ON_GAMEPAD1 ? gamepad1.b : gamepad1.dpad_left;
-    }
-
-    /* ========================================================================
-     *  CROSS  ->  both launch servos together
-     * ====================================================================== */
-    private void updateLaunch() {
-        boolean cross = gamepad1.a;               // PS4 Cross
-
-        if (LAUNCH_TOGGLE) {
-            if (cross && !lastCross) launchOn = !launchOn;
-        } else {
-            launchOn = cross;                     // hold to fire
-        }
-        lastCross = cross;
-
-        double pos = launchOn ? LAUNCH_FIRE_POS : LAUNCH_STOW_POS;
-        if (launchRight != null) launchRight.setPosition(pos);
-        if (launchLeft  != null) launchLeft.setPosition(pos); // reversed at init
     }
 
     /* ========================================================================
@@ -694,11 +642,9 @@ public class BioBuzzTeleOp extends LinearOpMode {
     private void panicStop() {
         intakeRunning = false;
         intakeReversing = false;
-        launchOn = false;
         flywheelOn = false;   // stays off until R2 is tapped again; the target RPM is kept
         // Remember the buttons as they are now, so nothing held during the
         // panic counts as a fresh press when L1 is released.
-        lastCross  = gamepad1.a;
         lastTriangle = gamepad1.y;
         lastDriveModeButton = driveModeButton();
         r2Down = gamepad1.right_trigger > TRIGGER_RELEASE;
@@ -719,9 +665,6 @@ public class BioBuzzTeleOp extends LinearOpMode {
         stopFlywheel();
         if (turret   != null) turret.setPower(0.0);
         if (transfer != null) transfer.setPower(0.0);
-
-        if (launchRight != null) launchRight.setPosition(LAUNCH_STOW_POS);
-        if (launchLeft  != null) launchLeft.setPosition(LAUNCH_STOW_POS);
     }
 
     /* ========================================================================
@@ -763,7 +706,6 @@ public class BioBuzzTeleOp extends LinearOpMode {
         }
 
         telemetry.addData("Transfer", transferStateText());
-        telemetry.addData("Launch", launchOn ? "FIRE" : "STOW");
         telemetry.addData("Missing", missing.isEmpty() ? "none" : missing.toString());
     }
 
@@ -847,15 +789,6 @@ public class BioBuzzTeleOp extends LinearOpMode {
         telemetry.addData("State", transfer == null ? "MISSING" : transferStateText());
         telemetry.addData("Power", fmt(transferCmd));
 
-        // ---------------------------- launch ----------------------------
-        telemetry.addLine("-- LAUNCH [Cross] --");
-        telemetry.addData("State", launchOn ? "FIRE" : "STOW");
-        telemetry.addData("Right servo", fmt(launchOn ? LAUNCH_FIRE_POS : LAUNCH_STOW_POS)
-                + (RIGHT_LAUNCH_SERVO_REVERSED ? "   reversed" : ""));
-        telemetry.addData("Left servo", fmt(launchOn ? LAUNCH_FIRE_POS : LAUNCH_STOW_POS)
-                + (LEFT_LAUNCH_SERVO_REVERSED ? "   reversed" : ""));
-        telemetry.addData("Mode", LAUNCH_TOGGLE ? "toggle" : "hold to fire");
-
         // --------------------------- gamepad ----------------------------
         telemetry.addLine("-- GAMEPAD 1 --");
         telemetry.addData("Buttons", "Square " + bit(gamepad1.x)
@@ -877,8 +810,6 @@ public class BioBuzzTeleOp extends LinearOpMode {
         telemetry.addData(NAME_FLYWHEEL, ok(NAME_FLYWHEEL));
         telemetry.addData(NAME_TURRET, ok(NAME_TURRET));
         telemetry.addData(NAME_TRANSFER, ok(NAME_TRANSFER));
-        telemetry.addData(NAME_LAUNCH_RIGHT, ok(NAME_LAUNCH_RIGHT));
-        telemetry.addData(NAME_LAUNCH_LEFT, ok(NAME_LAUNCH_LEFT));
         telemetry.addData(NAME_FRONT_LEFT, ok(NAME_FRONT_LEFT));
         telemetry.addData(NAME_FRONT_RIGHT, ok(NAME_FRONT_RIGHT));
         telemetry.addData(NAME_BACK_LEFT, ok(NAME_BACK_LEFT));
