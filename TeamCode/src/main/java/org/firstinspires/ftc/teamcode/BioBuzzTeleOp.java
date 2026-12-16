@@ -20,6 +20,14 @@
  *    R-stick X -> turn
  *    Options  -> reset "forward" to the way the robot faces right now
  *    D-pad right -> switch FIELD-centric <-> ROBOT-centric
+ *
+ *  Wheel test (always gamepad2; robot on blocks):
+ *    Share    -> WHEEL TEST on / off. While on, the sticks do nothing and
+ *                each D-pad button held spins ONE wheel forward:
+ *                up = front left, right = front right,
+ *                down = back right, left = back left
+ *                A wheel that rolls backward needs its _REVERSED flag flipped.
+ *
  *    The heading is zeroed at INIT, so point the robot AWAY from the driver
  *    before pressing INIT. If the IMU is missing the drive still works, but
  *    robot-centric.
@@ -175,6 +183,7 @@ public class BioBuzzTeleOp extends LinearOpMode {
     private static final double DRIVE_DEADBAND    = 0.05;
     private static final double STRAFE_CORRECTION = 1.10;  // mecanum strafes a bit slow
     private static final double TURRET_DPAD_POWER = 0.40;  // only if DRIVE_ON_GAMEPAD1
+    private static final double WHEEL_TEST_POWER  = 0.30;  // gamepad2 Share, then D-pad
 
     // How the Control Hub is MOUNTED on the robot. Wrong values = the robot
     // drives off at an angle or the heading drifts when it tilts.
@@ -214,6 +223,8 @@ public class BioBuzzTeleOp extends LinearOpMode {
     private boolean slowMode            = false;  // Triangle flips
     private boolean lastDriveModeButton = false;
     private boolean lastTriangle        = false;
+    private boolean wheelTest           = false;  // gamepad2 Share flips
+    private boolean lastShare2          = false;
 
     private final List<String> missing = new ArrayList<>();
 
@@ -263,6 +274,7 @@ public class BioBuzzTeleOp extends LinearOpMode {
                 + "): L-stick move, R-stick turn");
         telemetry.addLine("Options: reset field heading | "
                 + (DRIVE_ON_GAMEPAD1 ? "Share" : "D-pad right") + ": field/robot-centric");
+        telemetry.addLine("gamepad2 Share: wheel test (D-pad spins one wheel)");
         if (imuReady) {
             telemetry.addLine("Field-centric ON. Robot must face AWAY from the driver now.");
         } else {
@@ -434,6 +446,7 @@ public class BioBuzzTeleOp extends LinearOpMode {
      *     L-stick = direction on the FIELD, R-stick X = turn, Options = re-zero
      *     D-pad right = field/robot-centric (Share if DRIVE_ON_GAMEPAD1)
      *     Operator: Triangle = slow mode
+     *     gamepad2 Share = wheel test: each D-pad button spins one wheel
      * ====================================================================== */
     private void updateDrive() {
         Gamepad driver = DRIVE_ON_GAMEPAD1 ? gamepad1 : gamepad2;
@@ -443,9 +456,15 @@ public class BioBuzzTeleOp extends LinearOpMode {
         if (options && !lastOptions && imuReady) imu.resetYaw();
         lastOptions = options;
 
+        // ---- wheel test on / off: gamepad2 Share ----
+        boolean share2 = gamepad2.share;
+        if (share2 && !lastShare2) wheelTest = !wheelTest;
+        lastShare2 = share2;
+
         // ---- switches: field/robot-centric (driver), slow mode (operator) ----
+        // (not during the wheel test, where D-pad right spins the front right)
         boolean modeButton = driveModeButton();
-        if (modeButton && !lastDriveModeButton) fieldCentric = !fieldCentric;
+        if (modeButton && !lastDriveModeButton && !wheelTest) fieldCentric = !fieldCentric;
         lastDriveModeButton = modeButton;
 
         boolean triangle = gamepad1.y;            // PS4 Triangle
@@ -468,6 +487,18 @@ public class BioBuzzTeleOp extends LinearOpMode {
                 headingRad = yaw;
             }
         }
+
+        // ---- wheel test: sticks ignored, each D-pad button spins one wheel
+        //      forward (with the _REVERSED flags), so a wrong flag shows ----
+        if (wheelTest) {
+            setDrivePowers(
+                    gamepad2.dpad_up    ? WHEEL_TEST_POWER : 0.0,   // front left
+                    gamepad2.dpad_right ? WHEEL_TEST_POWER : 0.0,   // front right
+                    gamepad2.dpad_left  ? WHEEL_TEST_POWER : 0.0,   // back left
+                    gamepad2.dpad_down  ? WHEEL_TEST_POWER : 0.0);  // back right
+            return;
+        }
+
         if (imuReady && fieldCentric) {
             double cos = Math.cos(-headingRad);
             double sin = Math.sin(-headingRad);
@@ -650,6 +681,7 @@ public class BioBuzzTeleOp extends LinearOpMode {
         // panic counts as a fresh press when L1 is released.
         lastTriangle = gamepad1.y;
         lastDriveModeButton = driveModeButton();
+        lastShare2 = gamepad2.share;
         r2Down = gamepad1.right_trigger > TRIGGER_RELEASE;
         lastOptions = (DRIVE_ON_GAMEPAD1 ? gamepad1 : gamepad2).options;
         stopEverything();
@@ -820,8 +852,12 @@ public class BioBuzzTeleOp extends LinearOpMode {
         telemetry.addData(NAME_IMU, ok(NAME_IMU));
     }
 
-    /** "FIELD  12 deg", or ROBOT-centric with the reason, plus SLOW when on. */
+    /** "FIELD  12 deg", or ROBOT-centric with the reason, plus SLOW when on; or WHEEL TEST. */
     private String driveModeText() {
+        if (wheelTest) {
+            return "WHEEL TEST: gamepad2 D-pad up FL, right FR, down BR, left BL"
+                    + " (Share = drive)";
+        }
         String text;
         if (!imuReady) {
             text = "ROBOT-centric (IMU " + imuStatus + ")";
